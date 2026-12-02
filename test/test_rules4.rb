@@ -2,8 +2,9 @@
 
 # Version 4 of the rules: one spelling of an id, no adopted positions, a fixed id after a restart, what dump tools show.
 require_relative "test_rules3"
-require "open3"
+require "English"
 require "socket"
+require "tmpdir"
 
 module CTraderTests
   class SpellingTest < FakeServiceTest
@@ -260,38 +261,141 @@ module CTraderTests
     end
   end
 
+  # Starts an example as the main program of a process of its own.
+  module ExampleProgram
+    class Program
+      attr_reader :exit_status
+
+      def initialize(folder, name, env)
+        @folder = folder
+        @out = File.join(folder, "output.txt")
+        @stop = File.join(folder, "stop")
+        helper = File.join(folder, "helper.rb")
+        File.write(helper, <<~RUBY)
+          $stdout.sync = true
+          Thread.new do
+            sleep(0.1) until File.exist?(#{@stop.inspect})
+            Process.kill("INT", Process.pid)
+          end
+          # Bundler reads the gemspec and so loads this file, but not the SDK. The example must load the SDK all the same.
+          require #{File.expand_path("../lib/metarpc_ctrader/version", __dir__).inspect}
+        RUBY
+        example = File.expand_path("../examples/#{name}.rb", __dir__)
+        @pid = Process.spawn(env, RbConfig.ruby, "-r", helper, example, in: File::NULL, out: @out, err: [:child, :out])
+      end
+
+      def output = File.read(@out, encoding: "UTF-8")
+      def report = "exit status #{@exit_status.inspect}, output of the program:\n#{output}"
+      def send_ctrl_c = File.write(@stop, "")
+
+      def ended?
+        return true if @ended
+        return false unless Process.wait(@pid, Process::WNOHANG)
+
+        @exit_status = $CHILD_STATUS.exitstatus
+        @ended = true
+      end
+
+      # Until the block is true. It fails at once when the program ends before that.
+      def wait(message, seconds)
+        stop_at = Time.now + seconds
+        until yield
+          raise Minitest::Assertion, "#{message}: the program ended. #{report}" if ended?
+          raise Minitest::Assertion, "#{message} in #{seconds} s. #{report}" if Time.now > stop_at
+
+          sleep(0.05)
+        end
+      end
+
+      def join(message, seconds)
+        stop_at = Time.now + seconds
+        until ended?
+          raise Minitest::Assertion, "#{message} in #{seconds} s. #{report}" if Time.now > stop_at
+
+          sleep(0.05)
+        end
+      end
+
+      def finish
+        return if ended?
+
+        Process.kill("KILL", @pid)
+        Process.wait(@pid)
+      end
+    end
+
+    def example(name, env)
+      Dir.mktmpdir do |folder|
+        program = Program.new(folder, name, env)
+        yield program
+      ensure
+        program&.finish
+      end
+    end
+  end
+
+  # With Bundler (bundle exec), the version is loaded before the example, but not the SDK.
+  class BundlerTest < Minitest::Test
+    include ExampleProgram
+
+    def test_every_example_loads_the_sdk_under_bundler
+      listener = TCPServer.new("127.0.0.1", 0)
+      closed_port = listener.local_address.ip_port
+      listener.close
+      env = { "MRPC_GRPC_SERVER" => "http://127.0.0.1:#{closed_port}", "CTRADER_ACCESS_TOKEN" => "x",
+              "TRADELOCKER_EMAIL" => "a@example.com", "TRADELOCKER_PASSWORD" => "x", "TRADELOCKER_SERVER" => "SIM" }
+      %w[quickstart streaming low_level trading].each do |name|
+        example(name, env) do |program|
+          program.join("#{name} did not end", 60)
+          assert_includes program.output, "UNAVAILABLE", program.report
+          refute_includes program.output, "NameError", program.report
+          assert_equal 1, program.exit_status, program.report
+        end
+      end
+    end
+  end
+
   # The example as a program of its own, waiting for the browser, stopped with a real Ctrl+C.
   class BrowserStopTest < Minitest::Test
-    def test_ctrl_c_ends_the_wait_for_the_browser_without_an_ugly_error
-      listener = TCPServer.new("127.0.0.1", 0)
-      polls = Queue.new
-      server = Thread.new do
-        loop do
-          client = listener.accept
+    include ExampleProgram
+
+    def serve(listener, polls)
+      loop do
+        client = listener.accept
+        begin
           head = +""
-          head << client.gets.to_s until head.end_with?("\r\n\r\n")
+          while (line = client.gets)
+            head << line
+            break if line == "\r\n"
+          end
           client.read(head[/^content-length: (\d+)/i, 1].to_i)
           status, answer = head.include?("/OAuth/Begin") ? [200, '{"authorizeUrl":"https://id.example/x","state":"s"}'] : PENDING
           polls << true if status != 200
           client.write("HTTP/1.1 #{status} X\r\nContent-Length: #{answer.bytesize}\r\nConnection: close\r\n\r\n#{answer}")
+        rescue SystemCallError
+          nil # this client went away
+        ensure
           client.close
         end
-      rescue IOError, SystemCallError
-        nil
       end
-      stopper = "Thread.new { $stdin.read; Process.kill('INT', Process.pid) }"
-      example = File.expand_path("../examples/quickstart.rb", __dir__)
+    rescue IOError, SystemCallError
+      nil # stopped
+    end
+
+    def test_ctrl_c_ends_the_wait_for_the_browser_without_an_ugly_error
+      listener = TCPServer.new("127.0.0.1", 0)
+      polls = Queue.new
+      server = Thread.new { serve(listener, polls) }
       env = { "MRPC_GRPC_SERVER" => "http://127.0.0.1:#{listener.local_address.ip_port}", "CTRADER_ACCESS_TOKEN" => "" }
-      Open3.popen3(env, RbConfig.ruby, "-e", "#{stopper}; $0 = ARGV.shift; load $0", example) do |input, output, errors, waiter|
-        assert polls.pop(timeout: 60), "it never asked"
+      example("quickstart", env) do |program|
+        program.wait("it never asked", 60) { !polls.empty? }
         started = Time.now
-        input.close # this makes the program send Ctrl+C to itself
-        assert waiter.join(30), "it did not stop"
-        assert_operator Time.now - started, :<, 15
-        out = output.read + errors.read
-        assert_includes out, "Stopped."
-        refute_match(/Interrupt|\.rb:\d+/, out)
-        assert_equal 130, waiter.value.exitstatus
+        program.send_ctrl_c
+        program.join("it did not stop", 30)
+        assert_operator Time.now - started, :<, 15, program.report
+        assert_includes program.output, "Stopped.", program.report
+        refute_match(/Interrupt|\.rb:\d+/, program.output, program.report)
+        assert_equal 130, program.exit_status, program.report
       end
     ensure
       listener.close

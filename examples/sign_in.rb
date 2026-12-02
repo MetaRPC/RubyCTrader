@@ -8,7 +8,7 @@
 #   CTRADER_ACCESS_TOKEN      your Spotware access token; without it your browser is used.
 #                             The refresh token is not needed: it would be used up by the first run.
 #   CTRADER_ACCOUNT_NUMBER    the demo account to use; without it you are asked
-require_relative "../lib/metarpc_ctrader" unless defined?(MetaRPC::CTrader)
+require_relative "../lib/metarpc_ctrader" unless defined?(MetaRPC::CTrader::CTraderAccount) # Bundler alone loads only the version
 
 module SignIn
   # Like puts, but a closed output (| head, a closed terminal) does not stop the clean-up.
