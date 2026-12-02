@@ -1,0 +1,93 @@
+# Getting started
+
+## Install
+
+Ruby 3.2 or newer. Add it to your `Gemfile` from the repository:
+
+```ruby
+source "https://rubygems.org"
+gem "metarpc_ctrader", git: "https://github.com/MetaRPC/RubyCTrader.git"
+gem "grpc", "~> 1.84.1" # on Windows: the last version that needs no C++ compiler
+```
+
+## API key
+
+Get a key at [mrpc.pro/my](https://mrpc.pro/my). Pass it to the constructor, or set the environment variable `MRPC_API_KEY`.
+Without a key the SDK sends `TRIAL`, and `account.trial?` is true.
+
+!!! note "Trial"
+    A trial connection lasts about 15 minutes. One sign-in can open 3 connections. The service chooses the connection ids, so your own id is ignored.
+    Whoever knows a trial connection id can use it: do not log it. Never trade unattended with a trial.
+    A misspelled `MRPC_API_KEY` name also gives you a trial.
+
+## Sign in
+
+In the browser:
+
+```ruby
+account = MetaRPC::CTrader::CTraderAccount.new
+sign_in = account.begin_browser_sign_in
+puts sign_in.authorize_url                # open this in your own browser
+accounts = account.complete_browser_sign_in(sign_in)
+```
+
+Open the address in the browser of the person who owns the account. Never send it to somebody else.
+
+`complete_browser_sign_in` waits up to 10 minutes. Short network and service errors do not end the wait.
+If it stops anyway, call it again with the same `sign_in`.
+
+Or with a Spotware Open API access token you already have:
+
+```ruby
+account.authenticate_with_tokens(access_token)
+```
+
+!!! warning "A refresh token is used up"
+    If you also pass a refresh token, the service exchanges it at once. Your copies of both tokens then stop working, in every program.
+    Pass only the access token, or keep `account.grant_id` and call `connect(account_id, grant_id)` next time.
+
+## Choose an account and connect
+
+`account.accounts` lists the accounts of this sign-in. Show them and let the user choose one.
+
+```ruby
+account.accounts.each { |a| puts "#{a.account_number} #{a.name} #{a.live ? 'live' : 'demo'}" }
+wanted = $stdin.gets.to_s.strip
+chosen = account.accounts.find { |a| a.account_number == wanted && !a.live }
+abort "That is not one of the demo accounts." if chosen.nil?
+account.connect(chosen.account_id)
+```
+
+`connect` fills `account.id`, the connection id. Every later call sends it. Keep it private.
+Pass your own GUID as `id:` to the constructor to use the same connection id on every run (one account per id).
+
+Connecting again opens another connection and does not close the earlier one. `account.connection_ids` lists all of them.
+
+`connect` and the sign-in calls are never repeated by the SDK. If the answer of `connect` is lost, call it again with the same account:
+the SDK chose the id itself, so the same connection is opened and not a second one.
+
+## First read
+
+```ruby
+summary = account.account_summary
+puts MetaRPC::CTrader.to_decimal(summary.balance)&.to_s("F"), summary.currency
+```
+
+## Always disconnect
+
+```ruby
+begin
+  # your work
+ensure
+  account.connection_ids.each { |id| account.disconnect(id) }
+  account.close
+end
+```
+
+`disconnect` closes the connection and stops its cost. Open positions and orders stay at the broker.
+`close` only closes the network channel and ends the streams. The connection goes on and costs money.
+
+## Server address
+
+Plain `http://` is accepted for `localhost`, `127.0.0.1` and `[::1]` only, so a key or password never travels unencrypted.
+Redirects are never followed.

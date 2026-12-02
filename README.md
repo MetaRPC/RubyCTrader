@@ -1,0 +1,114 @@
+# RubyCTrader SDK: Ruby SDK for the MetaRPC CTrader API
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+Read accounts, stream prices and trade on CTrader from Ruby. You talk to the MetaRPC cloud over gRPC, so you run no trading terminal.
+
+> **Demo accounts only for now.** The production service currently accepts CTrader demo accounts, not live ones.
+
+## Install
+
+Ruby 3.2 or newer. Add it to your `Gemfile` from this repository:
+
+```ruby
+source "https://rubygems.org"
+gem "metarpc_ctrader", git: "https://github.com/MetaRPC/RubyCTrader.git"
+gem "grpc", "~> 1.84.1" # on Windows: the last version that needs no C++ compiler
+```
+
+## Quick start
+
+> **An open connection costs money** until you call `disconnect`. One hour is the minimum. Closing the program does not stop it.
+
+```ruby
+require "metarpc_ctrader"
+
+# Get your API key at https://mrpc.pro/my
+account = MetaRPC::CTrader::CTraderAccount.new(ENV.fetch("MRPC_API_KEY", nil))
+begin
+  # Without a token: begin_browser_sign_in, see docs/getting_started.md
+  account.authenticate_with_tokens(ENV.fetch("CTRADER_ACCESS_TOKEN"))
+
+  # Show the accounts and let the user choose one
+  account.accounts.each { |a| puts "#{a.account_number} #{a.name} #{a.currency} #{a.live ? 'live' : 'demo'}" }
+  print "Account number to use: "
+  wanted = $stdin.gets.to_s.strip
+  chosen = account.accounts.find { |a| a.account_number == wanted && !a.live }
+  abort "That is not one of the demo accounts." if chosen.nil?
+
+  account.connect(chosen.account_id)
+  summary = account.account_summary
+  puts "#{MetaRPC::CTrader.to_decimal(summary.balance)&.to_s('F') || 'balance not available'} #{summary.currency}"
+ensure
+  account.connection_ids.each { |id| account.disconnect(id) } # stops the cost
+  account.close
+end
+```
+
+Keep passwords and keys out of your source files.
+
+## Examples
+
+```bash
+git clone https://github.com/MetaRPC/RubyCTrader.git
+cd RubyCTrader
+bundle install
+bundle exec ruby examples/quickstart.rb
+```
+
+| File | What it does |
+| :-- | :-- |
+| [quickstart.rb](examples/quickstart.rb) | reads the account and one price |
+| [streaming.rb](examples/streaming.rb) | prints live prices for 30 seconds |
+| [low_level.rb](examples/low_level.rb) | raw requests and replies |
+| [trading.rb](examples/trading.rb) | opens, protects and closes a small position |
+
+They let you choose a demo account, refuse live ones and always disconnect. They read `MRPC_API_KEY` and
+`CTRADER_ACCESS_TOKEN`. Without the token they use your browser.
+
+## Three layers
+
+| Class | Use it for |
+| :-- | :-- |
+| `CTraderAccount` | every API call, one method each |
+| `CTraderService` | `BigDecimal` values and symbol names |
+| `CTraderSugar` | one-line trading: `buy_market_and_wait`, `protect`, `close`, `close_all` |
+
+## Good to know
+
+- **Quantities are units, not lots.** One standard lot of EURUSD is 100000 units.
+- **A missing value means "not available", never zero.** `to_decimal` then returns `nil`.
+- **Use `BigDecimal` or `Integer` for numbers.** A `Float` is refused.
+- **A trading call is sent exactly once.** If its answer is lost you get `TradeOutcomeUnknown`. Call `resolve_outcome` and check your positions. Do not send the order again blindly.
+- **The first answer is often only `SUBMITTED`, without a position id.** Use `buy_market_and_wait` or `wait_for_result`.
+- **`COMPLETED` means "processing finished", not "fully filled".** Read the position to see its real size.
+- A refused trade is not an error: it comes back as a command with the state `:REJECTED` and an `error_code`.
+- **One call uses one connection from start to end.** Connecting another account meanwhile never moves a running call or stream.
+- Connecting again does not close the earlier connection. `connection_ids` lists the open ones.
+- cTrader does not accept a stop loss or take profit on a market order. Open the position, then call `protect`.
+- A refresh token you pass to `authenticate_with_tokens` is used up at once. Pass only the access token, or keep `grant_id` and call `connect(account_id, grant_id)`.
+- Reads are retried up to twice when the service is briefly unavailable. Streams reconnect by themselves, also when the link dies silently.
+- `on_trade` repeats the full list even when nothing changed. Compare it with the previous list.
+- **Without a key you use a trial:** about 15 minutes, 3 connections per sign-in, ids chosen by the service. Never trade unattended with it.
+- Plain `http://` is accepted for `localhost`, `127.0.0.1` and `[::1]` only.
+- Errors are `ApiException`. Its `code` holds a stable reason such as `TERMINAL_INSTANCE_NOT_FOUND`.
+
+More in [docs](docs/index.md).
+
+## Tests
+
+```bash
+bundle install
+bundle exec ruby test/all.rb
+```
+
+The tests use a fake service inside the test process. They send nothing to the network.
+
+## Links
+
+- REST console: https://ct.mrpc.pro/apiui
+- Portal and API keys: https://mrpc.pro/my
+
+## License
+
+[MIT](LICENSE)

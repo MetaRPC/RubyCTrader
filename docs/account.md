@@ -1,0 +1,56 @@
+# CTraderAccount
+
+The low layer. One method per API call. Messages are in `MetaRPC::CTrader::PB`.
+
+| Method | What it does |
+| :-- | :-- |
+| `authenticate_with_tokens(access_token, refresh_token)` | signs in; a refresh token is used up |
+| `begin_browser_sign_in` | starts a browser sign-in |
+| `complete_browser_sign_in(sign_in, timeout:)` | waits for the person and returns the accounts |
+| `authenticate(request)` | the raw sign-in call |
+| `connect(account_id, grant_id)` | opens one account; it costs money until `disconnect` |
+| `connection_ids` | the connections this object opened and did not disconnect |
+| `trial?` | whether the trial key is used |
+| `connect_by_token` | checks the connection |
+| `reconnect(force:)` | repairs the broker link |
+| `disconnect(connection_id)` | closes a connection, the current one when none is named |
+| `close` | ends the streams and closes the network channel only; the connection goes on |
+| `get_capabilities` | what the service supports; needs no connection |
+| `account_summary` | balance, equity, margin, profit |
+| `opened_orders` | open positions and pending orders |
+| `history(request)` | deals, at most 31 days, `limit` 1 to 1000 (needed), check `has_more` |
+| `balance_operations(request)` | deposits, withdrawals and other balance operations, at most 31 days |
+| `journal` | recent events and commands |
+| `symbols` | all instruments |
+| `symbol_info(symbol_id)` | one instrument |
+| `quote(symbol_id)` | bid and ask |
+| `required_margin(request)` | margin an order would need |
+| `bars(request)` | price bars: M1 M5 M15 M30 H1 H4 D1 W1 MN1; at most 31 days, `limit` 1 to 1000 (needed), check `has_more` |
+| `get_command(operation, client_request_id)` | stored state of a trading command |
+| `order_send(request)` | places an order |
+| `order_cancel(request)` | cancels a pending order |
+| `order_modify(request)` | changes a pending order |
+| `position_close(request)` | closes a position or part of it; needs a quantity |
+| `position_modify(request)` | changes stop loss or take profit |
+| `on_quotes(symbol_ids, on_reconnect:)` | stream of prices, 1 to 20 symbols |
+| `on_trade(on_reconnect:)` | stream of positions and orders |
+| `on_account(on_reconnect:)` | stream of account figures |
+
+Reads are tried up to three times when the service is briefly unavailable (status `UNAVAILABLE`). Nothing else is repeated.
+
+## One call, one connection
+
+Every method takes `connection_id:`. Without it the call uses the connection that was current when it began, for all its steps and retries.
+Connecting another account meanwhile never moves a running call, stream or helper.
+`get_command` asks on the connection that sent the trade, when this object sent it.
+
+## Numbers
+
+Money, prices and quantities are decimal text on the wire.
+
+```ruby
+request.price = MetaRPC::CTrader.dec(BigDecimal("1.10001"))  # a Float is refused
+balance = MetaRPC::CTrader.to_decimal(summary.balance)       # nil means "not available", never zero
+```
+
+Quantities are units, not lots.
