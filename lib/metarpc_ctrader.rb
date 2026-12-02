@@ -19,6 +19,7 @@ end
 
 require_relative "metarpc_ctrader/version"
 require_relative "metarpc_ctrader/errors"
+require_relative "metarpc_ctrader/discreet_messages"
 require_relative "metarpc_ctrader/values"
 require_relative "metarpc_ctrader/event_stream"
 require_relative "metarpc_ctrader/ctrader_account"
